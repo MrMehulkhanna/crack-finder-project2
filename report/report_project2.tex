@@ -1,0 +1,301 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{graphicx,amsmath,amssymb,booktabs,float,xcolor,listings,hyperref,enumitem,array}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!60!black,citecolor=blue!50!black}
+\definecolor{codebg}{gray}{0.96}
+\lstset{language=Python,basicstyle=\ttfamily\footnotesize,backgroundcolor=\color{codebg},
+  numbers=left,numberstyle=\tiny\color{gray},frame=single,rulecolor=\color{gray!40},
+  keywordstyle=\color{blue!70!black}\bfseries,commentstyle=\color{green!45!black},
+  stringstyle=\color{red!60!black},breaklines=true,showstringspaces=false,columns=fullflexible}
+\setlength{\parskip}{4pt}
+\newcommand{\code}[1]{\texttt{#1}}
+\makeatletter\newcommand{\tabinput}[1]{\@@input #1 }\makeatother
+
+\begin{document}
+
+% ---------------------------------------------------------------- COVER
+\begin{titlepage}
+\centering
+\includegraphics[width=0.42\textwidth]{thapar_logo.png}\\[1.2cm]
+{\Large \textbf{UCS668: Edge AI and Robotics: Data Centre Vision}}\\[0.3cm]
+{\large Project 2 \textbullet{} Application using Segmentation and Detection}\\[1.6cm]
+{\rule{\linewidth}{0.6pt}}\\[0.4cm]
+{\huge \textbf{Crack Finder}}\\[0.3cm]
+{\Large A Road Inspection App using U-Net Segmentation}\\[0.2cm]
+{\rule{\linewidth}{0.6pt}}\\[2.2cm]
+\begin{minipage}[t]{0.46\textwidth}
+\textbf{Submitted by:}\\[0.15cm]
+Mehul Khanna\\
+Roll No. 102323034
+\end{minipage}\hfill
+\begin{minipage}[t]{0.46\textwidth}\raggedleft
+\textbf{Submitted to:}\\[0.15cm]
+Dr. Shikha\\
+Department of Computer Science \& Engg.\\ (CSED)
+\end{minipage}\\[3cm]
+{\large Thapar Institute of Engineering and Technology, Patiala}\\[0.2cm]
+{\large Session 2026--27 (Odd Semester) \textbullet{} December 2026}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+% ---------------------------------------------------------------- 1
+\section{Introduction}
+Cracks are the first visible sign that a road is failing. Found early, they can be sealed cheaply;
+left alone, water gets in and they become potholes. Today most roads are inspected by people looking
+at them, which is slow and easy to get wrong.
+
+\textbf{Crack Finder} is an application that takes a photo of a road and produces an
+\emph{inspection report}:
+\begin{enumerate}[nosep]
+\item it colours every crack pixel red (\textbf{segmentation}),
+\item it counts the separate cracks,
+\item it draws a box around each crack (the idea of \textbf{detection}),
+\item it gives a \textbf{damage level} (Low / Medium / High) with repair advice.
+\end{enumerate}
+The course brief for Project~2 asks for an application that uses detection, segmentation or image
+generation; this project uses segmentation as its core and derives detection boxes from it.
+
+\subsection{Choosing the vision task}
+Module~1 of the course teaches us to first ask which vision task a problem needs.
+\begin{table}[H]\centering\small
+\begin{tabular}{lll}\toprule
+Task & Output & Suitable for cracks?\\\midrule
+Classification & one label per image & No: only says ``crack present''\\
+Detection & a box per object & Partly: a thin diagonal crack fills its box mostly with road\\
+\textbf{Segmentation} & \textbf{a label per pixel} & \textbf{Yes: exact shape and area}\\\bottomrule
+\end{tabular}\end{table}
+Because cracks are long and thin, segmentation is the right choice. Boxes are then computed from the
+segmentation mask, so the app also shows detection-style output without a second model.
+
+% ---------------------------------------------------------------- 2
+\section{Mapping to the UCS668 Syllabus}
+\begin{table}[H]\centering\small
+\begin{tabular}{>{\raggedright}p{6.3cm}>{\raggedright\arraybackslash}p{8.5cm}}\toprule
+\textbf{Course topic} & \textbf{Where it is used}\\\midrule
+Formulating a vision problem (Module 1) & Section 1.1: segmentation chosen over classification and detection\\
+Segmentation: U-Net, skip connections & \code{TinyUNet} (Section 4)\\
+Loss design for class imbalance (Dice) & BCE + Dice loss (Section 5.2)\\
+Metrics: accuracy vs IoU & IoU and Dice reported; accuracy shown to be misleading (Section 6)\\
+Detection: bounding boxes & Boxes from connected crack regions (Section 7)\\
+Training loop, epochs, optimiser (Module 2) & Same 5-step loop, Adam, 25 epochs\\
+Batch normalisation, activation functions & BatchNorm and ReLU in every block\\
+Edge AI deployment & 117{,}681 weights, 0.5\,MB model\\
+Streamlit chapters used in the course & Application built in Streamlit (Section 8)\\\bottomrule
+\end{tabular}\end{table}
+
+% ---------------------------------------------------------------- 3
+\section{Dataset}
+\subsection{Source}
+Images and hand-drawn crack masks come from two public pavement-crack datasets,
+\textbf{CRACK500} \cite{crack500} (phone photographs of campus roads) and \textbf{DeepCrack}
+\cite{deepcrack}. Each sample is a pair:
+\begin{itemize}[nosep]
+\item a colour road photograph, and
+\item a \textbf{mask} (ground truth): white pixel = crack, black pixel = road.
+\end{itemize}
+
+\subsection{Preparation and split}
+All 332 pairs were resized to $256\times256$ (bilinear for photos, nearest-neighbour for masks so they
+stay purely black and white). Using a fixed random seed they were split into
+\textbf{266 training images (80\%)} and \textbf{66 test images (20\%)}. The test images are never used
+for training.
+
+\subsection{Class imbalance}
+Only about \textbf{3.5\%} of all pixels are crack. A model that predicts ``road'' for every pixel would
+therefore be 96.5\% correct while finding nothing. This fact drives the choice of loss
+(Section 5.2) and metric (Section 6).
+
+% ---------------------------------------------------------------- 4
+\section{Model: a Tiny U-Net}
+\subsection{Idea}
+U-Net \cite{unet} is an encoder--decoder network shaped like the letter U:
+\begin{itemize}[nosep]
+\item the \textbf{encoder} (left side) shrinks the image with convolutions and max-pooling and learns
+\emph{what} is in it;
+\item the \textbf{decoder} (right side) enlarges it back with transposed convolutions and decides
+\emph{where} each thing is;
+\item \textbf{skip connections} copy encoder feature maps of the same size into the decoder, so fine
+details lost while shrinking (such as thin cracks) are recovered.
+\end{itemize}
+
+\subsection{Building blocks}
+\textbf{Convolution.} A $3\times3$ filter slides over the image, computing a weighted sum at each
+position. The output size is $O=\frac{N-k+2p}{s}+1$; with $k=3$, $p=1$, $s=1$ we get
+$O=N$, so convolutions keep the size and only pooling changes it.
+
+\textbf{BatchNorm and ReLU.} After every convolution, BatchNorm standardises each channel to keep
+training stable, and $\text{ReLU}(z)=\max(0,z)$ adds non-linearity.
+
+\textbf{Max-pooling} ($2\times2$) halves height and width.
+\textbf{Transposed convolution} (kernel 2, stride 2) is a learnable up-sampling that doubles them.
+
+\subsection{Architecture}
+\begin{table}[H]\centering\small
+\begin{tabular}{llr}\toprule
+Layer & Output shape & Role\\\midrule
+Input & $3\times256\times256$ & RGB photo\\
+enc1: (Conv3, BN, ReLU)$\times2$ & $16\times256\times256$ & edges\\
+MaxPool + enc2 & $32\times128\times128$ & larger patterns\\
+MaxPool + bottleneck & $64\times64\times64$ & context: ``a crack is here''\\
+ConvTranspose + concat(enc2) + dec2 & $32\times128\times128$ & grow back, add detail\\
+ConvTranspose + concat(enc1) + dec1 & $16\times256\times256$ & full resolution\\
+Conv $1\times1$ & $1\times256\times256$ & one logit per pixel\\\bottomrule
+\end{tabular}
+\caption{Tiny U-Net. dec2 receives $32+32=64$ channels (up-sampled + skip); dec1 receives $16+16=32$.}
+\end{table}
+The model has \textbf{117{,}681 parameters} (0.5\,MB). A sigmoid turns each logit into a crack
+probability $p\in[0,1]$; pixels with $p>0.5$ are labelled crack.
+
+% ---------------------------------------------------------------- 5
+\section{Training}
+\subsection{Training loop}
+For each batch of 8 images: clear gradients, forward pass, compute loss, back-propagate, update weights
+with Adam (learning rate $10^{-3}$). One epoch is one pass over the 266 training images; the model was
+trained for \textbf{25 epochs} on an NVIDIA RTX~4050 GPU.
+
+\subsection{Loss: BCE + Dice}
+\textbf{Binary cross-entropy} scores each pixel independently:
+\[
+L_{BCE} = -\frac{1}{N}\sum_i \big[y_i\log p_i + (1-y_i)\log(1-p_i)\big].
+\]
+\textbf{Dice loss} scores the overlap between the predicted crack region $A$ and the true region $B$:
+\[
+\text{Dice} = \frac{2|A\cap B|}{|A|+|B|},\qquad L_{Dice} = 1-\text{Dice}.
+\]
+With 96.5\% background, BCE alone can be made small by predicting background everywhere; that lazy
+answer gives $|A\cap B|=0$, so $L_{Dice}=1$, the maximum. The total loss
+$L=L_{BCE}+L_{Dice}$ therefore keeps per-pixel precision while forcing the model to find cracks.
+
+\subsection{Training progress}
+\begin{table}[H]\centering\small
+\begin{tabular}{rrrrr}\toprule
+Epoch & Train loss & Test IoU & Test Dice & Pixel acc.\,(\%)\\\midrule
+\tabinput{seg_table.tex}
+\bottomrule\end{tabular}
+\caption{Loss and test metrics during training.}\end{table}
+\begin{figure}[H]\centering\includegraphics[width=0.72\textwidth]{figures/seg_curves.png}
+\caption{Training loss falls steadily; test IoU rises quickly and levels off near 0.65.}\end{figure}
+
+% ---------------------------------------------------------------- 6
+\section{Evaluation}
+\subsection{Metrics}
+With crack as the positive class and TP, FP, FN counted over all test pixels:
+\[
+\text{IoU}=\frac{TP}{TP+FP+FN},\qquad \text{Dice}=\frac{2TP}{2TP+FP+FN},\qquad
+\text{Pixel accuracy}=\frac{TP+TN}{\text{all pixels}}.
+\]
+IoU is the main metric: it ignores the easy background pixels and measures only how well the crack
+region is found.
+
+\subsection{Results}
+\begin{table}[H]\centering\small
+\begin{tabular}{lr}\toprule
+Metric (66 unseen test images) & Value\\\midrule
+\textbf{IoU} & \textbf{0.654}\\
+Dice & 0.790\\
+Pixel accuracy & 98.44\%\\
+Pixel accuracy of an ``all road'' model & 96.46\% (IoU = 0)\\
+Model size & 117{,}681 weights, 0.5\,MB\\\bottomrule
+\end{tabular}\end{table}
+The baseline row shows why accuracy is misleading: a useless model already scores 96.46\%.
+\begin{figure}[H]\centering\includegraphics[width=0.9\textwidth]{figures/seg_examples.png}
+\caption{Test photos (top), ground truth (middle) and U-Net prediction (bottom).}\end{figure}
+Errors are mostly one or two pixels at crack edges (masks are only a few pixels wide, so small offsets
+lower IoU strongly) and very faint cracks.
+
+% ---------------------------------------------------------------- 7
+\section{From Pixels to an Inspection Report}
+\subsection{Counting cracks (connected components)}
+Crack pixels that touch (including diagonally) belong to the same crack. A flood fill starts at an
+unvisited crack pixel, spreads to all touching crack pixels and marks them as one crack; this repeats
+until every crack pixel is visited. Regions smaller than 30 pixels are discarded as noise.
+
+\subsection{Bounding boxes}
+For each crack region the box is $(x_{\min}, y_{\min}, x_{\max}, y_{\max})$ of its pixels, the same
+box format used in detection. Boxes are drawn in yellow and numbered.
+
+\subsection{Damage level}
+The cracked area is $100\times(\text{crack pixels}/\text{all pixels})$. It is mapped to a level:
+\begin{table}[H]\centering\small
+\begin{tabular}{lll}\toprule
+Cracked area & Level & Advice\\\midrule
+$<2\%$ & Low & monitor the road\\
+$2$--$6\%$ & Medium & plan a repair (crack sealing)\\
+$>6\%$ & High & repair urgently\\\bottomrule
+\end{tabular}\end{table}
+These thresholds are a simple rule chosen for the demonstration; a deployed system would use the
+pavement-condition standards of the road authority.
+
+\begin{figure}[H]\centering\includegraphics[width=\textwidth]{figures/app_pipeline.png}
+\caption{The full pipeline on two test photos: input, crack probability, red crack pixels with boxes and
+damage level, and ground truth.}\end{figure}
+
+% ---------------------------------------------------------------- 8
+\section{The Application}
+The app (\code{project2\_segmentation/app\_project2.py}) is built with Streamlit and has three pages:
+\begin{enumerate}[nosep]
+\item \textbf{Summary}: the problem, the four steps and the results.
+\item \textbf{Inspect a road}: choose a test photo or upload one; the app shows the inspection report
+(number of cracks, cracked area, damage level and advice) and four labelled images: input, crack
+probability, crack pixels with boxes, and ground truth with the per-image IoU. A slider changes the
+probability threshold.
+\item \textbf{Learn how it works}: step-by-step explanation with the layer table, the real training chart
+and an interactive IoU calculator.
+\end{enumerate}
+The model is loaded once and cached, and runs on a CPU, so the app works on an ordinary laptop.
+
+% ---------------------------------------------------------------- 9
+\section{Edge AI Considerations}
+With 117{,}681 parameters (0.5\,MB) the U-Net is about 95 times smaller than ResNet-18 and runs
+comfortably on a CPU. It could be deployed on a drone, a dash-camera module or a small robot; for
+such devices it could further be exported to ONNX/TensorRT and run in half precision, as covered in
+the course.
+
+% ---------------------------------------------------------------- 10
+\section{Limitations and Future Work}
+\begin{itemize}[nosep]
+\item \textbf{Small dataset}: 332 images; unusual conditions (wet roads, shadows, oil stains, lane
+markings) are under-represented.
+\item \textbf{Resolution}: CRACK500 images ($2560\times1440$) were reduced to $256\times256$, which
+fades the thinnest cracks; tiling the full image would help.
+\item \textbf{Single run}: one seed and no separate validation set.
+\item \textbf{Damage thresholds} are illustrative, not an engineering standard.
+\item \textbf{Future work}: data augmentation, larger inputs, a pretrained encoder, crack length and
+width estimation, and running live on video.
+\end{itemize}
+
+% ---------------------------------------------------------------- 11
+\section{Conclusion}
+Crack Finder turns a road photo into an inspection report. A tiny U-Net trained with BCE + Dice loss
+reaches an IoU of 0.654 on unseen photos, where a model predicting only background would score zero
+despite 96\% pixel accuracy. Connected crack regions give a crack count and bounding boxes, and the
+cracked area gives a damage level with advice. At 0.5\,MB the model is small enough for edge devices,
+connecting the segmentation, detection and Edge AI parts of UCS668 in one working application.
+
+% ---------------------------------------------------------------- REFS
+\begin{thebibliography}{9}
+\bibitem{course} J.~Bhattacharya, \emph{UCS668 Edge AI and Robotics: Data Centre Vision}, course pages
+and code, \url{https://sites.google.com/thapar.edu/jhilikbhattacharya/},
+\url{https://github.com/jhilikb/UCS668} (\code{Segmentation/seg.py}, \code{Detection/det.py}).
+\bibitem{syllabus} Thapar Institute of Engineering and Technology, \emph{Course Scheme and Syllabus for
+B.E.\ (CSE) 2024}, UCS668.
+\bibitem{unet} O.~Ronneberger, P.~Fischer, T.~Brox, ``U-Net: Convolutional Networks for Biomedical Image
+Segmentation,'' MICCAI, 2015.
+\bibitem{crack500} F.~Yang, L.~Zhang, S.~Yu, D.~Prokhorov, X.~Mei, H.~Ling, ``Feature Pyramid and
+Hierarchical Boosting Network for Pavement Crack Detection,'' IEEE T-ITS, 2019.
+\bibitem{deepcrack} Y.~Liu, J.~Yao, X.~Lu, R.~Xie, L.~Li, ``DeepCrack: A Deep Hierarchical Feature Learning
+Architecture for Crack Segmentation,'' Neurocomputing, 2019.
+\bibitem{dice} F.~Milletari, N.~Navab, S.-A.~Ahmadi, ``V-Net: Fully Convolutional Neural Networks for
+Volumetric Medical Image Segmentation'' (Dice loss), 3DV, 2016.
+\bibitem{adam} D.~P.~Kingma, J.~Ba, ``Adam: A Method for Stochastic Optimization,'' ICLR, 2015.
+\end{thebibliography}
+
+% ---------------------------------------------------------------- APPENDIX
+\appendix
+\section{Source Code: \texttt{seg\_lab.py}}
+\lstinputlisting{../seg_lab.py}
+\end{document}
