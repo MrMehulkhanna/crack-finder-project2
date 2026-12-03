@@ -110,7 +110,7 @@ st.markdown(f"""
 .navtag {{background:#ececea; border-radius:999px; padding:8px 16px; font-size:.85rem; font-weight:500;}}
 .hero {{position:relative; height:330px; margin:4px 0 10px 0;}}
 .hero .title {{position:absolute; top:50%; left:50%; transform:translate(-50%,-55%); text-align:center; width:100%;}}
-.hero .title h1 {{font-family:'Archivo Black', sans-serif; font-size:5.2rem; line-height:1; margin:0; color:#111;}}
+.hero .title h1 {{font-family:'Archivo Black', sans-serif; font-size:clamp(2rem, 7.5vw, 5.2rem); line-height:1; white-space:nowrap; margin:0; color:#111;}}
 .hero .title p {{color:#555; margin-top:10px; font-size:.95rem;}}
 .dot {{position:absolute; width:7px; height:7px; border-radius:50%;}}
 div[data-testid="stSegmentedControl"], div[data-testid="stButtonGroup"] {{display:flex; justify-content:center;}}
