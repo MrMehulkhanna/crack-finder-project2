@@ -162,27 +162,51 @@ page = st.segmented_control("Menu", ["1 · Summary", "2 · Inspect a road", "3 �
 if page.startswith("1"):
     st.header("Project summary")
     st.markdown(f"""
-**Project:** Crack Finder, a road inspection app<br>
-**Course:** UCS668 Edge AI and Robotics: Data Centre Vision<br>
-**By:** Mehul Khanna (102323034)
+**Crack Finder: a road inspection app** · UCS668 Edge AI and Robotics: Data Centre Vision · Mehul Khanna (102323034)
 
-**Problem.** Cracks are the first sign a road is breaking. Checking roads by eye is slow,
-so I made an app that checks a road photo automatically.
+#### The problem
+Roads do not break suddenly. Small **cracks** appear first. Caught early, they are cheap to seal; left alone,
+water gets in and they become **potholes**. Today roads are checked **by people looking at them**, which is slow
+and easy to miss. My app takes a road photo and tells **where the cracks are, how many there are and how bad the damage is**.
 
-**What the app does, in 4 steps:**
-1. **Find the crack pixels**: a **U-Net** colours every crack pixel red (this is **segmentation**).
-2. **Count the cracks**: touching red pixels are joined into one crack.
-3. **Box each crack**: a yellow box is drawn around each one (the idea of **detection**).
-4. **Damage level**: from the % of road that is cracked: **Low / Medium / High**, with repair advice.
+#### Choosing the method
+I compared three vision tasks. **Classification** gives one answer per photo: it says "crack", not where.
+**Detection** draws boxes, but long thin cracks leave a box mostly empty. **Segmentation** gives an answer for
+**every pixel**, so it shows the exact shape and size. I chose **segmentation**, and I get boxes from it as well.
 
-**How I trained it.** 332 road photos with crack answers drawn by people (white = crack).
-266 for learning and {len(R['test_names'])} hidden for testing. 25 rounds of: guess → compare → fix.
+#### The data
+I used **332 road photos** from the **CRACK500** and **DeepCrack** datasets. Each photo has a **mask** drawn by people:
+white = crack, black = road. All photos are **256 × 256**. **266** are used for training and **{len(R['test_names'])}** are
+kept hidden for testing. Only about **3.5% of the pixels are crack**, which is the main challenge.
 
-**Result.** IoU (overlap with the real crack) = **{R['final']['iou']:.2f}** on photos the model never saw.
-The model is only **0.5 MB**, so it can run on a drone or car camera (**Edge AI**).
-""", unsafe_allow_html=True)
+#### The model: U-Net
+The **U-Net** is shaped like a U. The left side **shrinks** the image (256 → 128 → 64) to understand **what** is there.
+The right side **grows it back** (64 → 128 → 256) to mark **where** the crack pixels are. **Skip connections** copy sharp
+details across, so **thin cracks are not lost**. The output is one probability per pixel; above 50% means crack.
+The model has about **118,000 weights (0.5 MB)**.
+
+#### Training and the challenge
+I used the training loop from Module 2 (guess → compare → loss → adjust) for **25 epochs** with the **Adam** optimizer.
+Because only 3.5% of pixels are crack, a lazy model saying "road" everywhere would be **96.5% accurate** and find nothing.
+This is **class imbalance**. I added **Dice loss**, which rewards overlap with the real crack, so the model must find cracks.
+
+#### Results
+Accuracy is misleading here, so I use **IoU**: the overlap between my prediction and the real crack (1 = perfect).
+On photos the model never saw: **IoU {R['final']['iou']:.2f}**, **Dice {R['final']['dice']:.2f}**. The lazy model scores **0**.
+
+#### The app
+For each photo the app (1) colours crack pixels **red**, (2) **counts** the separate cracks, (3) draws a **box** around each,
+and (4) gives a **damage level**, Low / Medium / High, with repair advice. *Demo: the "Inspect a road" page.*
+
+#### Edge AI and limitations
+At **0.5 MB** the model can run on a **drone, robot or car camera**. Limitations: only 332 photos, and the damage levels are
+a simple rule, not an official standard. Next: more photos, larger images and live video.
+
+#### Conclusion
+Crack Finder goes **from pixels to a decision**: it finds the crack, counts it, measures it and suggests a repair.
+""")
     c1, c2, c3 = st.columns(3)
-    card(c1, "Overlap with real cracks (IoU)", f"{R['final']['iou']:.2f}", "#111")
+    card(c1, "Overlap with real cracks (IoU)", f"{R['final']['iou']:.2f}")
     card(c2, "Model size", "0.5 MB")
     card(c3, "Photos used", "332")
 
